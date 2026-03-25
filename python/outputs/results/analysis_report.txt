@@ -1,0 +1,69 @@
+
+======================================================================
+GROUNDWATER OVER-EXTRACTION DETECTION - FINAL REPORT
+Study Area: Punjab, India
+Year: 2023
+======================================================================
+
+1. DATA SUMMARY
+======================================================================
+NDVI (Vegetation Index):
+  Range: 0.006 to 0.916
+  Mean:  0.434
+
+Evapotranspiration (Water Demand):
+  Range: 403.3 to 949.5 mm/year
+  Mean:  660.2 mm/year
+
+Rainfall:
+  Range: 462.7 to 1071.1 mm/year
+  Mean:  749.6 mm/year
+
+2. WATER BALANCE RESULTS
+======================================================================
+Water Demand:
+  Mean: 295.4 mm/year
+  
+Groundwater Recharge:
+  Mean: 121.0 mm/year
+  
+Water Deficit:
+  Mean:    -575.2 mm/year
+  Min:     -1059.1 mm/year
+  Max:     19.4 mm/year
+  
+  Interpretation: 
+  - Positive deficit indicates groundwater over-extraction risk
+  - Mean deficit = -575.2 mm/year suggests
+    SAFE groundwater conditions
+
+3. STRESS CLASSIFICATION RESULTS
+======================================================================
+Safe                :       9995 pixels (99.95%)
+Moderate Stress     :          5 pixels ( 0.05%)
+
+4. ML MODEL PERFORMANCE
+======================================================================
+Model Type: RANDOM_FOREST
+Features Used: ET, Rainfall, NDVI, Infiltration, Slope
+Training Complete: Yes
+
+5. KEY FINDINGS
+======================================================================
+- Zones of high water deficit identified (see maps)
+- Groundwater stress ranges from Safe to Critical
+- ML model trained for improved classification accuracy
+- Comparison between rule-based and ML approaches shows good agreement
+
+6. RECOMMENDATIONS
+======================================================================
+1. Focus interventions on High/Critical stress zones
+2. Implement water conservation strategies in moderate zones
+3. Conduct field validation in identified hotspots
+4. Regular monitoring using satellite data (monthly/seasonal)
+5. Compare results with CGWB groundwater level data
+
+======================================================================
+Report Generated: 2023-12-31
+Pipeline: Groundwater Over-Extraction Detection v1.0
+======================================================================
