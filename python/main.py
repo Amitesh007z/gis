@@ -1,379 +1,152 @@
 """
-Main Pipeline - Complete Groundwater Over-Extraction Detection System
-Punjab, India - 2023
+Main entrypoint - Groundwater Potential Zone Mapping (GPZ)
+
+This replaces the previous "over-extraction detection" pipeline with the new idea:
+  Terrain + Hydrology + Soil + Rainfall (+ optional layers) -> GWPI -> 5 classes
 """
 
-import sys
+from __future__ import annotations
+
 import os
-import io
 
-# Set UTF-8 encoding for output
-if sys.stdout.encoding != 'utf-8':
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-if sys.stderr.encoding != 'utf-8':
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
-
-import numpy as np
-import rasterio
 import matplotlib
-matplotlib.use('Agg')  # Use non-interactive backend
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap
+import numpy as np
 
-# Import modules
-from config import MAPS_DIR, RESULTS_DIR, DISPLAY_PARAMS, CLASS_LABELS
-from preprocess import RasterPreprocessor
-from water_balance import WaterBalanceModel
-from model import StressClassifier
-
-def load_gee_data():
-    """Load all GEE exported rasters"""
-    print("\n" + "="*60)
-    print("STEP 1: LOADING GEE DATA")
-    print("="*60)
-    
-    proc = RasterPreprocessor()
-    
-    # Load main layers
-    layers_to_load = {
-        'ndvi': './data/Punjab_NDVI_2023.tif',
-        'et': './data/Punjab_ET_Annual_2023.tif',
-        'rainfall': './data/Punjab_Rainfall_Annual_2023.tif',
-        'infiltration': './data/Punjab_InfiltrationFactor_2023.tif',
-        'slope': './data/Punjab_Slope_2023.tif'
-    }
-    
-    for name, path in layers_to_load.items():
-        if os.path.exists(path):
-            proc.load_raster(name, path)
-        else:
-            print(f"[!] {path} not found (expected from GEE export)")
-    
-    # Align all rasters to rainfall (coarsest resolution)
-    if 'rainfall' in proc.data:
-        ref_shape = proc.data['rainfall'].shape
-        proc.align_rasters(ref_shape)
-    
-    # Handle missing values
-    for name in proc.data:
-        proc.fill_nans(name, method='mean')
-        proc.get_statistics(name)
-    
-    return proc
+from config import GPZ_DIR, GWPI_CLASSES
+from gpz_pipeline import run_gpz
 
 
-def create_synthetic_data():
-    """Create synthetic data for demonstration (if GEE files missing)"""
-    print("\n" + "="*60)
-    print("CREATING SYNTHETIC DATA FOR DEMONSTRATION")
-    print("="*60)
-    
-    # Create 100x100 raster
-    shape = (100, 100)
-    
-    # NDVI: Higher in central region (agricultural area)
-    ndvi = np.random.normal(0.4, 0.1, shape)
-    ndvi[30:70, 30:70] = np.random.normal(0.6, 0.1, (40, 40))
-    ndvi = np.clip(ndvi, -1, 1)
-    
-    # ET: Higher where NDVI is high (mm/year)
-    et = 400 + ndvi * 600
-    
-    # Rainfall: Varies south to north (mm/year)
-    rainfall = 600 + np.linspace(0, 300, shape[0])[:, np.newaxis] + np.random.normal(0, 50, shape)
-    rainfall = np.maximum(rainfall, 300)
-    
-    # Infiltration: Random but constrained (0-0.4)
-    infiltration = np.random.uniform(0.1, 0.4, shape)
-    
-    # Slope: Higher in south (degrees)
-    slope = 5 + np.linspace(0, 10, shape[0])[:, np.newaxis] + np.random.normal(0, 1, shape)
-    
-    print(f"[OK] Created synthetic rasters: shape={shape}")
-    
-    proc = RasterPreprocessor()
-    proc.data = {
-        'ndvi': ndvi,
-        'et': et,
-        'rainfall': rainfall,
-        'infiltration': infiltration,
-        'slope': slope
-    }
-    proc.metadata = {
-        'ndvi': {'driver': 'GTiff', 'dtype': 'float32', 
-                 'width': shape[1], 'height': shape[0], 'count': 1}
-    }
-    
-    return proc
+def _save_quicklook(classes_uint8: np.ndarray, out_png: str) -> None:
+    # classes are 0..4, nodata=255
+    n = len(GWPI_CLASSES)
+    cmap = plt.get_cmap("YlGnBu", n)
 
-
-def compute_water_balance(proc):
-    """Step 2: Compute water balance"""
-    print("\n" + "="*60)
-    print("STEP 2: WATER BALANCE COMPUTATION")
-    print("="*60)
-    
-    # Extract data
-    et = proc.get_data('et')
-    rainfall = proc.get_data('rainfall')
-    ndvi = proc.get_data('ndvi')
-    infiltration = proc.get_data('infiltration')
-    slope = proc.get_data('slope')
-    
-    # Initialize model
-    model = WaterBalanceModel()
-    
-    # Run full pipeline
-    results = model.compute_full_pipeline(et, rainfall, ndvi, infiltration, slope)
-    
-    model.print_summary()
-    
-    return model, results
-
-
-def train_ml_model(proc, results):
-    """Step 3: Train ML classifier"""
-    print("\n" + "="*60)
-    print("STEP 3: MACHINE LEARNING MODEL")
-    print("="*60)
-    
-    # Get data
-    et = proc.get_data('et')
-    rainfall = proc.get_data('rainfall')
-    ndvi = proc.get_data('ndvi')
-    infiltration = proc.get_data('infiltration')
-    slope = proc.get_data('slope')
-    
-    # Target (from rule-based classification)
-    target = results['classification']
-    
-    # Initialize classifier
-    classifier = StressClassifier(model_type='random_forest')
-    
-    # Prepare data
-    X, y = classifier.prepare_training_data(et, rainfall, ndvi, infiltration, slope, target)
-    
-    # Train
-    accuracy = classifier.train(X, y, test_size=0.2)
-    
-    # Generate predictions
-    ml_predictions = classifier.predict_map(et, rainfall, ndvi, infiltration, slope)
-    
-    # Compare with rule-based
-    classifier.compare_predictions(target, ml_predictions)
-    
-    # Save model
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    classifier.save_model(os.path.join(RESULTS_DIR, 'stress_classifier.pkl'))
-    
-    return classifier, ml_predictions
-
-
-def create_visualizations(proc, results, ml_predictions):
-    """Step 4: Create output maps"""
-    print("\n" + "="*60)
-    print("STEP 4: CREATING VISUALIZATIONS")
-    print("="*60)
-    
-    os.makedirs(MAPS_DIR, exist_ok=True)
-    
-    # Color maps
-    stress_colors = ['green', 'yellow', 'orange', 'red']
-    stress_cmap = ListedColormap(stress_colors)
-    
-    # Create figure with subplots
-    fig, axes = plt.subplots(2, 3, figsize=(18, 12))
-    fig.suptitle('Groundwater Over-Extraction Detection - Punjab 2023', fontsize=16, fontweight='bold')
-    
-    # 1. NDVI
-    ax = axes[0, 0]
-    im = ax.imshow(proc.get_data('ndvi'), cmap='RdYlGn', vmin=-1, vmax=1)
-    ax.set_title('Normalized Difference Vegetation Index (NDVI)')
-    plt.colorbar(im, ax=ax, label='NDVI')
-    
-    # 2. Evapotranspiration
-    ax = axes[0, 1]
-    im = ax.imshow(proc.get_data('et'), cmap='Blues', vmin=0, 
-                   vmax=np.nanpercentile(proc.get_data('et'), 95))
-    ax.set_title('Annual Evapotranspiration (mm/year)')
-    plt.colorbar(im, ax=ax, label='ET (mm)')
-    
-    # 3. Rainfall
-    ax = axes[0, 2]
-    im = ax.imshow(proc.get_data('rainfall'), cmap='YlGnBu', 
-                   vmin=np.nanpercentile(proc.get_data('rainfall'), 5),
-                   vmax=np.nanpercentile(proc.get_data('rainfall'), 95))
-    ax.set_title('Annual Rainfall (mm/year)')
-    plt.colorbar(im, ax=ax, label='Rainfall (mm)')
-    
-    # 4. Water Deficit
-    ax = axes[1, 0]
-    deficit = results['deficit']
-    im = ax.imshow(deficit, cmap='RdYlGn_r', 
-                   vmin=np.nanpercentile(deficit, 5),
-                   vmax=np.nanpercentile(deficit, 95))
-    ax.set_title('Water Deficit (mm/year)\n(Positive = Over-extraction risk)')
-    plt.colorbar(im, ax=ax, label='Deficit (mm)')
-    
-    # 5. Rule-Based Classification
-    ax = axes[1, 1]
-    im = ax.imshow(results['classification'], cmap=stress_cmap, vmin=0, vmax=3)
-    ax.set_title('Groundwater Stress (Rule-Based)')
-    cbar = plt.colorbar(im, ax=ax, ticks=[0, 1, 2, 3])
-    cbar.set_ticklabels(['Safe', 'Moderate', 'High', 'Critical'])
-    
-    # 6. ML-Based Classification
-    ax = axes[1, 2]
-    im = ax.imshow(ml_predictions, cmap=stress_cmap, vmin=0, vmax=3)
-    ax.set_title('Groundwater Stress (ML Classification)')
-    cbar = plt.colorbar(im, ax=ax, ticks=[0, 1, 2, 3])
-    cbar.set_ticklabels(['Safe', 'Moderate', 'High', 'Critical'])
-    
+    plt.figure(figsize=(10, 8))
+    m = np.ma.masked_where(classes_uint8 == 255, classes_uint8)
+    im = plt.imshow(m, cmap=cmap, vmin=0, vmax=n - 1)
+    cbar = plt.colorbar(im, ticks=list(range(n)))
+    cbar.set_ticklabels(GWPI_CLASSES)
+    plt.title("Groundwater Potential Zones (GWPI classes)")
+    plt.axis("off")
     plt.tight_layout()
-    
-    # Save figure
-    output_path = os.path.join(MAPS_DIR, '00_Complete_Analysis.png')
-    plt.savefig(output_path, dpi=300, bbox_inches='tight')
-    print(f"[OK] Saved: {output_path}")
-    
-    plt.close()  # Close the figure to free memory
+    plt.savefig(out_png, dpi=250, bbox_inches="tight")
+    plt.close()
 
 
-def generate_report(proc, results, classifier):
-    """Step 5: Generate summary report"""
-    print("\n" + "="*60)
-    print("STEP 5: GENERATING REPORT")
-    print("="*60)
-    
-    report = f"""
-{'='*70}
-GROUNDWATER OVER-EXTRACTION DETECTION - FINAL REPORT
-Study Area: Punjab, India
-Year: 2023
-{'='*70}
+def _save_dashboard(out, out_png: str) -> None:
+    """
+    Save a single composite image showing key inputs + intermediate layers + outputs.
+    """
+    layers = out.layers_raw
 
-1. DATA SUMMARY
-{'='*70}
-NDVI (Vegetation Index):
-  Range: {np.nanmin(proc.get_data('ndvi')):.3f} to {np.nanmax(proc.get_data('ndvi')):.3f}
-  Mean:  {np.nanmean(proc.get_data('ndvi')):.3f}
+    def _maybe(key: str):
+        return layers.get(key)
 
-Evapotranspiration (Water Demand):
-  Range: {np.nanmin(proc.get_data('et')):.1f} to {np.nanmax(proc.get_data('et')):.1f} mm/year
-  Mean:  {np.nanmean(proc.get_data('et')):.1f} mm/year
+    def _panel(ax, title: str, arr: np.ndarray, cmap: str = "viridis", vmin=None, vmax=None, is_class=False):
+        a = arr.astype(np.float32, copy=False)
+        a = np.where(np.isfinite(a), a, np.nan)
+        if is_class:
+            m = np.ma.masked_where(arr == 255, arr)
+            im = ax.imshow(m, cmap=plt.get_cmap("YlGnBu", len(GWPI_CLASSES)), vmin=0, vmax=len(GWPI_CLASSES) - 1)
+        else:
+            im = ax.imshow(a, cmap=cmap, vmin=vmin, vmax=vmax)
+        ax.set_title(title, fontsize=10)
+        ax.axis("off")
+        plt.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
 
-Rainfall:
-  Range: {np.nanmin(proc.get_data('rainfall')):.1f} to {np.nanmax(proc.get_data('rainfall')):.1f} mm/year
-  Mean:  {np.nanmean(proc.get_data('rainfall')):.1f} mm/year
+    # Build panel list (only include if layer exists)
+    panels = []
 
-2. WATER BALANCE RESULTS
-{'='*70}
-Water Demand:
-  Mean: {np.nanmean(results['demand']):.1f} mm/year
-  
-Groundwater Recharge:
-  Mean: {np.nanmean(results['recharge']):.1f} mm/year
-  
-Water Deficit:
-  Mean:    {np.nanmean(results['deficit']):.1f} mm/year
-  Min:     {np.nanmin(results['deficit']):.1f} mm/year
-  Max:     {np.nanmax(results['deficit']):.1f} mm/year
-  
-  Interpretation: 
-  - Positive deficit indicates groundwater over-extraction risk
-  - Mean deficit = {np.nanmean(results['deficit']):.1f} mm/year suggests
-    {"CRITICAL groundwater stress in the region" if np.nanmean(results['deficit']) > 500 else "MODERATE groundwater stress" if np.nanmean(results['deficit']) > 200 else "SAFE groundwater conditions"}
+    # Terrain / hydrology
+    if _maybe("dem_filled") is not None:
+        panels.append(("Filled DEM (m)", _maybe("dem_filled").data, "terrain", False))
+    if _maybe("slope") is not None:
+        panels.append(("Slope (deg)", _maybe("slope").data, "magma", False))
+    if _maybe("flow_acc") is not None:
+        fa = _maybe("flow_acc").data
+        fa_log = np.log1p(np.where(fa > 0, fa, 0))
+        panels.append(("Flow Accumulation (log1p)", fa_log, "cubehelix", False))
+    if _maybe("dist_stream") is not None:
+        panels.append(("Distance to Stream (m)", _maybe("dist_stream").data, "viridis_r", False))
 
-3. STRESS CLASSIFICATION RESULTS
-{'='*70}
-"""
-    
-    classification = results['classification']
-    unique, counts = np.unique(classification, return_counts=True)
-    
-    for cls, count in zip(unique, counts):
-        pct = (count / classification.size) * 100
-        report += f"{CLASS_LABELS[int(cls)]:20s}: {count:10d} pixels ({pct:5.2f}%)\n"
-    
-    if classifier.is_trained:
-        report += f"""
-4. ML MODEL PERFORMANCE
-{'='*70}
-Model Type: {classifier.model_type.upper()}
-Features Used: {', '.join(classifier.feature_names)}
-Training Complete: Yes
-"""
-    
-    report += f"""
-5. KEY FINDINGS
-{'='*70}
-- Zones of high water deficit identified (see maps)
-- Groundwater stress ranges from Safe to Critical
-- ML model trained for improved classification accuracy
-- Comparison between rule-based and ML approaches shows good agreement
+    # Indices
+    if _maybe("twi") is not None:
+        panels.append(("TWI", _maybe("twi").data, "YlGnBu", False))
+    if _maybe("spi") is not None:
+        panels.append(("SPI", _maybe("spi").data, "PuBuGn", False))
 
-6. RECOMMENDATIONS
-{'='*70}
-1. Focus interventions on High/Critical stress zones
-2. Implement water conservation strategies in moderate zones
-3. Conduct field validation in identified hotspots
-4. Regular monitoring using satellite data (monthly/seasonal)
-5. Compare results with CGWB groundwater level data
+    # Thematic
+    if _maybe("rainfall") is not None:
+        panels.append(("Rainfall (annual)", _maybe("rainfall").data, "YlGnBu", False))
+    if _maybe("soil") is not None:
+        panels.append(("Soil score (0-1)", _maybe("soil").data, "YlOrBr", False))
+    if _maybe("recharge_potential") is not None:
+        panels.append(("Recharge potential", _maybe("recharge_potential").data, "Greens", False))
 
-{'='*70}
-Report Generated: 2023-12-31
-Pipeline: Groundwater Over-Extraction Detection v1.0
-{'='*70}
-"""
-    
-    # Save report
-    report_path = os.path.join(RESULTS_DIR, 'analysis_report.txt')
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    with open(report_path, 'w') as f:
-        f.write(report)
-    
-    print(report)
-    print(f"\n[OK] Report saved to {report_path}")
+    # Outputs
+    panels.append(("GWPI (0-1)", out.gwpi.data, "viridis", False))
+    panels.append(("GPZ Classes", out.classes.data, "YlGnBu", True))
+
+    # Layout
+    n = len(panels)
+    cols = 4
+    rows = int(np.ceil(n / cols))
+    fig, axes = plt.subplots(rows, cols, figsize=(5.2 * cols, 4.2 * rows))
+    axes = np.atleast_2d(axes)
+
+    for i, (title, arr, cmap, is_class) in enumerate(panels):
+        r = i // cols
+        c = i % cols
+        ax = axes[r, c]
+        if is_class:
+            _panel(ax, title, arr.astype(np.uint8), cmap=cmap, is_class=True)
+        else:
+            # robust stretch for continuous rasters
+            finite = np.isfinite(arr)
+            if finite.any():
+                vmin, vmax = np.nanpercentile(arr[finite], [2, 98])
+            else:
+                vmin, vmax = None, None
+            _panel(ax, title, arr, cmap=cmap, vmin=vmin, vmax=vmax, is_class=False)
+
+    # Hide unused axes
+    for j in range(n, rows * cols):
+        r = j // cols
+        c = j % cols
+        axes[r, c].axis("off")
+
+    fig.suptitle("GPZ Dashboard (Inputs / Indices / Outputs)", fontsize=14, fontweight="bold")
+    plt.tight_layout(rect=[0, 0, 1, 0.97])
+    plt.savefig(out_png, dpi=250, bbox_inches="tight")
+    plt.close(fig)
 
 
-def main():
-    """Execute complete pipeline"""
-    print("\n" + "="*60)
-    print("GROUNDWATER OVER-EXTRACTION DETECTION SYSTEM")
-    print("Punjab, India - 2023")
-    print("="*60)
-    
-    # Step 1: Load data (or create synthetic if GEE files missing)
-    try:
-        proc = load_gee_data()
-        # Check if data loaded
-        if not proc.data or len(proc.data) < 3:
-            print("\n[!] Insufficient GEE data loaded, using synthetic data for demonstration...")
-            proc = create_synthetic_data()
-    except Exception as e:
-        print(f"\n[!] Error loading GEE data: {e}")
-        print("Using synthetic data for demonstration...")
-        proc = create_synthetic_data()
-    
-    # Step 2: Water balance
-    model, results = compute_water_balance(proc)
-    
-    # Step 3: ML classification
-    classifier, ml_predictions = train_ml_model(proc, results)
-    
-    # Step 4: Visualizations
-    create_visualizations(proc, results, ml_predictions)
-    
-    # Step 5: Report
-    generate_report(proc, results, classifier)
-    
-    print("\n" + "="*60)
-    print("[OK] PIPELINE COMPLETE")
-    print("="*60)
-    print(f"\nOutput files saved to:")
-    print(f"  Maps:    {os.path.abspath(MAPS_DIR)}")
-    print(f"  Results: {os.path.abspath(RESULTS_DIR)}")
-    print("\n" + "="*60 + "\n")
+def main() -> None:
+    print("=" * 70)
+    print("GROUNDWATER POTENTIAL ZONE MAPPING (GPZ) - GWPI")
+    print("=" * 70)
+
+    out = run_gpz()
+
+    os.makedirs(GPZ_DIR, exist_ok=True)
+    quicklook = os.path.join(GPZ_DIR, "gwpi_class_quicklook.png")
+    _save_quicklook(out.classes.data, quicklook)
+
+    dashboard = os.path.join(GPZ_DIR, "gpz_dashboard.png")
+    _save_dashboard(out, dashboard)
+
+    print("\n[OK] GPZ pipeline complete")
+    print(f"  Output folder: {os.path.abspath(GPZ_DIR)}")
+    print("  Main outputs:")
+    print(f"    - {os.path.join(os.path.abspath(GPZ_DIR), 'gwpi.tif')}")
+    print(f"    - {os.path.join(os.path.abspath(GPZ_DIR), 'gwpi_class.tif')}")
+    print(f"    - {quicklook}")
+    print(f"    - {dashboard}")
+    print("\nUsed weights (auto-renormalized to available layers):")
+    for k, v in sorted(out.used_weights.items(), key=lambda kv: kv[0]):
+        print(f"  - {k:16s}: {v:.4f}")
 
 
 if __name__ == "__main__":

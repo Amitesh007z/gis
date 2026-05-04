@@ -3,8 +3,8 @@
 // CHIRPS Daily Data
 // ============================================
 
-// Define study area (Tamil Nadu, India)
-var tamil_nadu = ee.Geometry.Rectangle([76.5, 8.0, 80.5, 13.5]);
+// Define study area (Entire Tamil Nadu, India)
+var tamil_nadu = ee.Geometry.Rectangle([75.5, 7.9, 80.6, 13.6]);
 
 // Date range
 var startDate = '2023-01-01';
